@@ -62,7 +62,7 @@ return {
         }
       },
       solidity_ls_nomicfoundation = {},
-      tsserver = {},
+      ts_ls = {},
       docker_compose_language_service = {},
       dockerls = {
         settings = {

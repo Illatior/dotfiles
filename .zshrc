@@ -1,6 +1,11 @@
-# Path to your oh-my-zsh installation.
-# export ZSH="$HOME/.local/share/oh-my-zsh"
-export ZSH="$HOME/.oh-my-zsh"
+for _omz in "$HOME/.oh-my-zsh" "${XDG_DATA_HOME:-$HOME/.local/share}/oh-my-zsh"; do
+  if [[ -d "$_omz/custom/plugins/zsh-autosuggestions" ]]; then
+    export ZSH="$_omz"
+    break
+  fi
+done
+unset _omz
+export ZSH="${ZSH:-$HOME/.oh-my-zsh}"
 export ZSH_CUSTOM="$ZSH/custom"
 
 export EDITOR="vim"
@@ -32,13 +37,17 @@ fi
 export NVM_DIR="$HOME/.nvm"
 mkdir -p "$NVM_DIR"
 
-# load nvm
-if command -v brew >/dev/null 2>&1; then
-  nvm_sh="$(brew --prefix nvm 2>/dev/null)/nvm.sh"
-  [[ -s "$nvm_sh" ]] && source "$nvm_sh"
-else
-  [[ -s /usr/share/nvm/nvm.sh ]] && source /usr/share/nvm/nvm.sh
-fi
+# load nvm: homebrew, then the system package, then a manual install
+for nvm_sh in \
+  "${HOMEBREW_PREFIX:-/opt/homebrew}/opt/nvm/nvm.sh" \
+  /usr/share/nvm/nvm.sh \
+  "$NVM_DIR/nvm.sh"; do
+  if [[ -s "$nvm_sh" ]]; then
+    source "$nvm_sh"
+    break
+  fi
+done
+unset nvm_sh
 
 # ----- Aliases ------
 
@@ -47,12 +56,14 @@ alias vim="nvim"
 alias python="python3"
 alias dc="docker compose"
 alias dlogs="docker logs $1 -f --tail=10"
-alias code="codium"
+if (( $+commands[codium] )); then alias code="codium"; fi
 alias tmux="tmux -u"
 
 alias grep="grep --color=auto"
 
-alias openvpn-connect='"/Applications/OpenVPN Connect/OpenVPN Connect.app/Contents/MacOS/OpenVPN Connect"'
+if [[ -d "/Applications/OpenVPN Connect" ]]; then
+  alias openvpn-connect='"/Applications/OpenVPN Connect/OpenVPN Connect.app/Contents/MacOS/OpenVPN Connect"'
+fi
 
 alias cp="cp -i"
 alias mv='mv -i'
@@ -86,22 +97,26 @@ VI_MODE_SET_CURSOR=true
 
 source $ZSH/oh-my-zsh.sh
 
-eval "$(starship init zsh)"
-eval "$(rbenv init - zsh)"
-eval "$(direnv hook zsh)"
+if (( $+commands[starship] )); then eval "$(starship init zsh)"; fi
+if (( $+commands[rbenv] )); then eval "$(rbenv init - zsh)"; fi
+if (( $+commands[direnv] )); then eval "$(direnv hook zsh)"; fi
 
 # Add RVM to PATH for scripting. Make sure this is the last PATH variable change.
-export PATH="$PATH:$HOME/.rvm/bin"
+if [[ -d "$HOME/.rvm/bin" ]]; then export PATH="$PATH:$HOME/.rvm/bin"; fi
 
 
-# pnpm
-export PNPM_HOME="/Users/qwe/Library/pnpm"
+# pnpm (its default home differs per OS)
+if [[ "$OSTYPE" == darwin* ]]; then
+  export PNPM_HOME="$HOME/Library/pnpm"
+else
+  export PNPM_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/pnpm"
+fi
 case ":$PATH:" in
   *":$PNPM_HOME:"*) ;;
   *) export PATH="$PNPM_HOME:$PATH" ;;
 esac
 # pnpm end
-#
+
 export PYENV_ROOT="$HOME/.pyenv"
 [[ -d $PYENV_ROOT/bin ]] && export PATH="$PYENV_ROOT/bin:$PATH"
-eval "$(pyenv init - zsh)"
+if (( $+commands[pyenv] )); then eval "$(pyenv init - zsh)"; fi
