@@ -6,10 +6,8 @@ export PATH="$HOME/.local/scripts:$PATH"
 
 # go-related vars
 export GOROOT="/usr/lib/go"
-# export GOPATH="/Users/qwe/go"
-# export PATH="$PATH:/Users/qwe/go/bin"
-export GOPATH="/home/qwe/go"
-export PATH="$PATH:/home/qwe/go/bin"
+export GOPATH="$HOME/go"
+export PATH="$PATH:$HOME/go/bin"
 export GOPRIVATE="github.com/simcord-llc/*"
 
 export PATH="$HOME/.local/scripts:$PATH"

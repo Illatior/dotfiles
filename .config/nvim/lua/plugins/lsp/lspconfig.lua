@@ -7,6 +7,15 @@ return {
     { 'j-hui/fidget.nvim',                   tag = 'legacy' },
   },
   config = function()
+    local lsp_util = require('lspconfig.util')
+
+    vim.filetype.add({
+      extension = {
+        tf = 'terraform',
+        tfvars = 'terraform-vars',
+      },
+    })
+
     local servers = {
       gopls = {
         settings = {
@@ -55,7 +64,15 @@ return {
       solidity_ls_nomicfoundation = {},
       tsserver = {},
       docker_compose_language_service = {},
-      dockerls = {},
+      dockerls = {
+        settings = {
+          docker = {
+            languageserver = {
+              formatter = { ignoreMultilineInstructions = true },
+            },
+          },
+        },
+      },
       java_language_server = {},
       ruby_lsp = {},
       gdscript = {},
@@ -72,6 +89,20 @@ return {
         },
       },
       qmlls = {},
+      ansiblels = {
+        settings = {
+          ansible = {
+            -- optional but nice:
+            ansible = { path = "ansible" },
+            ansibleLint = { enabled = true, path = "ansible-lint" },
+            executionEnvironment = { enabled = false },
+            python = { interpreterPath = "python3" },
+            validation = { enabled = true },
+          },
+        },
+        root_dir = lsp_util.root_pattern('ansible.cfg', '.ansible.lint', 'playbooks', 'roles', 'inventory', '.git'),
+      },
+      terraformls = {},
     }
 
     local on_attach = function(_, bufnr)
@@ -140,10 +171,13 @@ return {
         on_attach = on_attach,
       }
       if server_opts.file_types ~= nil then
-        opts.file_type = server_opts.file_types
+        opts.filetypes = server_opts.file_types
       end
       if server_opts.settings ~= nil then
         opts.settings = server_opts.settings
+      end
+      if server_opts.root_dir ~= nil then
+        opts.root_dir = server_opts.root_dir
       end
 
       -- lsp[server].setup(opts)

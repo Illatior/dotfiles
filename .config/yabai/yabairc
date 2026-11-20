@@ -43,3 +43,4 @@ yabai -m rule --add app="^Godot$" manage=off
 
 yabai -m rule --add app="^Firefox Nightly$" manage=on
 yabai -m rule --add app="^World of Warcraft$" manage=on
+# yabai -m rule --add app="^Godot$" manage=on
