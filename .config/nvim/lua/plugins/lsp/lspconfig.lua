@@ -125,11 +125,6 @@ return {
       nmap("gf", "<cmd>Telescope lsp_references<CR>", "[g]oto references")
       nmap("K", vim.lsp.buf.hover, "hover documentation")
       nmap("<leader>vws", vim.lsp.buf.workspace_symbol, "workspace symbol")
-      nmap("<leader>vd", vim.diagnostic.open_float, "open float")
-      nmap("<leader>D", "<cmd>Telescope diagnostics bufnr=0<CR>", "Show lsp buffer [D]iagnistics")
-      nmap("<leader>d", vim.diagnostic.open_float, "Show [d]iagnistics for current line")
-      nmap("]d", vim.diagnostic.goto_next, "goto next")
-      nmap("[d", vim.diagnostic.goto_prev, "goto prev")
       nmap("<leader>rn", vim.lsp.buf.rename, "[r]e[n]ame")
       nmap(
         '<leader>wl',
@@ -146,6 +141,20 @@ return {
       )
     end
     vim.keymap.set("n", "<leader>rs", ":lsp restart<CR>", { noremap = true, silent = true, desc = "restart lsp" })
+
+    -- diagnostics come from LSP *and* nvim-lint, so these are global, not in on_attach
+    vim.diagnostic.config({
+      jump = {
+        wrap = true, -- config() replaces the whole `jump` table, so keep the default
+        -- built-in ]d / [d: show the message after jumping
+        on_jump = function(_, bufnr)
+          vim.diagnostic.open_float({ bufnr = bufnr, scope = 'cursor', focus = false })
+        end,
+      },
+    })
+    vim.keymap.set('n', '<leader>d', vim.diagnostic.open_float, { desc = 'Show [d]iagnostics for current line' })
+    vim.keymap.set('n', '<leader>vd', vim.diagnostic.open_float, { desc = 'open float' })
+    vim.keymap.set('n', '<leader>D', '<cmd>Telescope diagnostics bufnr=0<CR>', { desc = 'Show buffer [D]iagnostics' })
 
 
     local lsp = vim.lsp.config

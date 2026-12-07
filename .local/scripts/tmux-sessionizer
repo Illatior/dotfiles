@@ -8,12 +8,7 @@
 if [[ $# -eq 1 ]]; then
     selected=$1
 else
-    selected=$(
-        { 
-            find "$HOME/go/src" -type d -name .git -prune -exec dirname {} \; ;
-            find "$HOME/cloned" "$HOME/personal" "$HOME/personal/go" "$HOME/work" -type d -maxdepth 1 -mindepth 1 ;
-            printf "%s\n" "$HOME/.dotfiles" ;
-        } | fzf)
+    selected=$("$HOME/.local/scripts/list-projects" | fzf)
 fi
 
 if [[ -z $selected ]]; then

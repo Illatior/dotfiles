@@ -86,8 +86,15 @@ plugins=(
   z
 )
 
-bindkey -s ^f "tmux-sessionizer\n"
-bindkey -s ^g "tmux-grep\n"
+if [[ -n $REX_BLOCK && -z $TMUX ]]; then
+  # In Rex (not tmux): Rex's project picker and session picker.
+  # Switching sessions from the CLI needs Remote Control on in Rex's settings.
+  bindkey -s ^f "rex do sessionizer\n"
+  bindkey -s ^g "rex do session.switch\n"
+else
+  bindkey -s ^f "tmux-sessionizer\n"
+  bindkey -s ^g "tmux-grep\n"
+fi
 bindkey -s ^t "tmux-attach\n"
 bindkey -s ^v "chtsh\n"
 

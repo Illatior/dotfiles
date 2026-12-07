@@ -1,0 +1,531 @@
+#!/usr/bin/env bash
+# rex-sessionizer: a tmux-sessionx-style picker for Rex.
+#
+# Lists sessions, the windows (tabs) of the current session, or projects in
+# fzf, with a live preview of each one's terminal. The `sessionx` action in
+# ~/.config/rex/init.lua opens it in a floating layer (ctrl+a g / ctrl+a w).
+#
+# Usage: rex-sessionizer [sessions|windows|projects]
+#                        [--session ID] [--window ID] [--block ID] [--client ID]
+#                        [--label NAME]
+#
+# The options describe where the picker was opened from. Run by hand, it
+# works them out with `rex whoami`.
+#
+# Keys:
+#   enter       switch to the selection, or create a session/window named
+#               after the query when nothing matches
+#   ctrl-o      create a session/window named after the query, even if
+#               something matches
+#   ctrl-s      list sessions            ctrl-w  list windows of this session
+#   ctrl-f      list projects (~/.local/scripts/list-projects)
+#   ctrl-r      rename the selection     ctrl-x / alt-bspace  kill it
+#   ctrl-u/d    scroll the preview       ?       toggle the preview
+#   esc         close
+#
+# Environment:
+#   REX_SX_PREVIEW         fzf --preview-window spec
+#   REX_SX_SHOW_CURRENT=1  include the current session in the session list
+#   REX_SX_PROJECTS        command that prints project directories
+
+set -uo pipefail
+
+SELF=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")
+STATE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/rex-sessionizer
+MRU_FILE=$STATE_DIR/mru
+PROJECTS_CMD=${REX_SX_PROJECTS:-$HOME/.local/scripts/list-projects}
+PREVIEW_WINDOW=${REX_SX_PREVIEW:-right,60%,border-left,<110(up,55%,border-bottom)}
+
+# ---------------------------------------------------------------------------
+# Listing: one Lua script against the server, one line per item.
+#   ID <tab> SESSION <tab> BLOCK <tab> SCREEN <tab> NAME <tab> DISPLAY
+# ID is a session:, window: or dir: id. BLOCK is the terminal to preview and
+# SCREEN its screen (alternate while a full-screen program runs).
+# ---------------------------------------------------------------------------
+
+read -r -d '' LIST_LUA <<'LUA'
+local a = rex.args
+local HOME = os.getenv("HOME") or ""
+local DIM, RST, BOLD = "\27[2m", "\27[0m", "\27[1m"
+local CYAN, GREEN, YELLOW = "\27[36m", "\27[32m", "\27[33m"
+
+local function clean(s) return (tostring(s or ""):gsub("[%c]", " ")) end
+
+local function tilde(p)
+  if p == nil or p == "" then return "" end
+  if HOME ~= "" and p:sub(1, #HOME) == HOME then return "~" .. p:sub(#HOME + 1) end
+  return p
+end
+
+local function width(s) return #s - select(2, s:gsub("[\128-\191]", "")) end
+local function pad(s, n) return s .. string.rep(" ", math.max(0, n - width(s))) end
+
+local function view(sid)
+  rex.session.attach{ session_id = sid }
+  return rex.call("session.view", { session_id = sid })
+end
+
+local function bcall(sid, bid, method)
+  if bid == nil or bid == "" then return nil end
+  return rex.call("block.method", { session_id = sid, block_id = bid, method = method, args = {} })
+end
+
+local function screen(sid, bid)
+  local m = bcall(sid, bid, "modes")
+  return (m and m.screen) or "primary"
+end
+
+local PICKER = "rex-sessionizer"
+
+-- The block to preview for a window: the one it has focused, except in the
+-- window the picker floats over, where that is the picker itself. A window
+-- with another picker open (on another client, say) shows its first pane.
+local function focused(w)
+  if w.window_id == a.origin_window and (a.origin_block or "") ~= "" then return a.origin_block end
+  local first, picker = nil, {}
+  for _, layer in ipairs(w.layers or {}) do
+    for _, b in ipairs(layer.blocks or {}) do
+      if b.label == PICKER then
+        picker[b.block_id] = true
+      elseif first == nil then
+        first = b.block_id
+      end
+    end
+  end
+  if picker[w.focused_block_id] then return first end
+  return w.focused_block_id
+end
+
+-- What runs in a window: its label if it has one of its own, the program in
+-- its focused pane (the way tmux names windows), and that program's cwd.
+local function describe(sid, w, bid)
+  local p = bcall(sid, bid, "process")
+  local fg = p and p.foreground
+  local prog = fg and fg.name or ""
+  if prog == "" then
+    local t = bcall(sid, bid, "title")
+    prog = (t and t.title) or ""
+  end
+  local label = w.label or ""
+  if label:match("^Window %x+$") then label = "" end
+  return clean(label), clean(prog), fg and fg.cwd
+end
+
+local function panes(w)
+  local n = 0
+  for _, layer in ipairs(w.layers or {}) do
+    for _, b in ipairs(layer.blocks or {}) do
+      if b.block_id ~= a.self_block and b.label ~= PICKER then n = n + 1 end
+    end
+  end
+  return n
+end
+
+local function active_window(v)
+  for _, w in ipairs(v.windows or {}) do
+    if w.window_id == v.active_window_id then return w end
+  end
+  return (v.windows or {})[1]
+end
+
+local function row(id, sid, bid, scr, name, display)
+  return table.concat({ id, sid or "", bid or "", scr or "", clean(name), display }, "\t")
+end
+
+local out = {}
+
+if a.mode == "sessions" then
+  local rank = {}
+  for i, id in ipairs(a.mru or {}) do rank[id] = rank[id] or i end
+  local items = {}
+  for i, s in ipairs((rex.call("session.list") or {}).sessions or {}) do
+    if s.session_id ~= a.origin_session or a.show_current then
+      table.insert(items, { s = s, r = rank[s.session_id] or (100000 + i) })
+    end
+  end
+  table.sort(items, function(x, y) return x.r < y.r end)
+  local w = 0
+  for _, it in ipairs(items) do w = math.max(w, width(clean(it.s.label))) end
+  for _, it in ipairs(items) do
+    local s = it.s
+    local v = view(s.session_id)
+    local nwin = v and #(v.windows or {}) or 0
+    local aw = v and active_window(v)
+    local bid = aw and focused(aw)
+    local prog, cwd = "", nil
+    if aw then _, prog, cwd = describe(s.session_id, aw, bid) end
+    local label = clean(s.label)
+    local display = BOLD .. pad(label, w) .. RST .. "  " .. DIM
+      .. nwin .. (nwin == 1 and " window " or " windows") .. "  " .. prog
+      .. (cwd and ("  " .. tilde(clean(cwd))) or "") .. RST
+    table.insert(out, row(s.session_id, s.session_id, bid, screen(s.session_id, bid), label, display))
+  end
+
+elseif a.mode == "windows" then
+  local sid = a.origin_session
+  local v = view(sid)
+  local rows = {}
+  local w = 0
+  for i, win in ipairs((v and v.windows) or {}) do
+    local bid = focused(win)
+    local label, prog, cwd = describe(sid, win, bid)
+    local name = label ~= "" and label or prog
+    w = math.max(w, width(name))
+    table.insert(rows, { i = i, win = win, bid = bid, name = name, cwd = cwd,
+      prog = (label ~= "" and prog ~= label) and prog or "" })
+  end
+  for _, r in ipairs(rows) do
+    local current = r.win.window_id == a.origin_window
+    local n = panes(r.win)
+    local extra = {}
+    if r.prog ~= "" then table.insert(extra, r.prog) end
+    if r.cwd then table.insert(extra, tilde(clean(r.cwd))) end
+    if n > 1 then table.insert(extra, n .. " panes") end
+    local display = CYAN .. r.i .. RST .. "  "
+      .. (current and (GREEN .. BOLD) or BOLD) .. pad(r.name, w) .. RST .. "  "
+      .. DIM .. table.concat(extra, "  ") .. RST
+      .. (current and (YELLOW .. "  (current)" .. RST) or "")
+    table.insert(out, row(r.win.window_id, sid, r.bid, screen(sid, r.bid), r.name, display))
+  end
+
+elseif a.mode == "projects" then
+  -- Same naming as the sessionizer action: basename, dots as underscores.
+  local open = {}
+  for _, s in ipairs((rex.call("session.list") or {}).sessions or {}) do open[s.label] = s.session_id end
+  local first, rest, seen = {}, {}, {}
+  local w = 0
+  for _, dir in ipairs(a.projects or {}) do
+    if not seen[dir] then
+      seen[dir] = true
+      local name = ((dir:gsub("/+$", "")):match("[^/]+$") or dir):gsub("%.", "_")
+      w = math.max(w, width(name))
+      local item = { dir = dir, name = name, sid = open[name] }
+      table.insert(item.sid and first or rest, item)
+    end
+  end
+  for _, it in ipairs(rest) do table.insert(first, it) end
+  for _, it in ipairs(first) do
+    local bid, scr = "", ""
+    if it.sid then
+      local v = view(it.sid)
+      local aw = v and active_window(v)
+      bid = (aw and focused(aw)) or ""
+      scr = screen(it.sid, bid)
+    end
+    local display = (it.sid and (GREEN .. "● ") or "  ") .. RST .. BOLD .. pad(it.name, w) .. RST
+      .. "  " .. DIM .. tilde(it.dir) .. RST
+    table.insert(out, row("dir:" .. it.dir, it.sid, bid, scr, it.name, display))
+  end
+end
+
+if #out > 0 then print(table.concat(out, "\n")) end
+LUA
+
+json_lines() { jq -Rnc '[inputs | select(length > 0)]'; }
+
+cmd_list() {
+  local mode=${1:-}
+  if [[ -z $mode ]]; then
+    mode=$(cat "${REX_SX_MODEFILE:-/dev/null}" 2>/dev/null)
+    mode=${mode:-sessions}
+  fi
+  [[ -n ${REX_SX_MODEFILE:-} ]] && printf '%s\n' "$mode" >"$REX_SX_MODEFILE"
+
+  local mru='[]' projects='[]'
+  [[ -f $MRU_FILE ]] && mru=$(json_lines <"$MRU_FILE")
+  if [[ $mode == projects && -x $PROJECTS_CMD ]]; then
+    projects=$("$PROJECTS_CMD" 2>/dev/null | json_lines)
+  fi
+
+  local args
+  args=$(jq -nc \
+    --arg mode "$mode" \
+    --arg origin_session "${REX_SX_SESSION:-}" \
+    --arg origin_window "${REX_SX_WINDOW:-}" \
+    --arg origin_block "${REX_SX_BLOCK:-}" \
+    --arg self_block "${REX_BLOCK:-}" \
+    --argjson show_current "$([[ ${REX_SX_SHOW_CURRENT:-0} == 1 ]] && echo true || echo false)" \
+    --argjson mru "$mru" \
+    --argjson projects "$projects" \
+    '{mode: $mode, origin_session: $origin_session, origin_window: $origin_window,
+      origin_block: $origin_block, self_block: $self_block, show_current: $show_current,
+      mru: $mru, projects: $projects}')
+  rex do - --args "$args" <<<"$LIST_LUA"
+}
+
+# ---------------------------------------------------------------------------
+# Preview
+# ---------------------------------------------------------------------------
+
+# Turn a VT capture into something fzf can show: keep colors (SGR), expand
+# cursor-forward moves into spaces, drop other escape sequences, trim blank
+# lines at the end, and keep the first or last LINES lines.
+render_vt() { # head|tail LINES
+  perl -e '
+    my ($mode, $n) = @ARGV;
+    my @l;
+    while (<STDIN>) {
+      s/\r//g;
+      s/\e\[(\d*)C/" " x ($1 || 1)/ge;
+      s/\e\][^\a\e]*(?:\a|\e\\)//g;
+      s/\e\[[0-9;:?<=>]*[A-Za-ln-z@]//g;
+      s/\e[()][A-Z0-9]//g;
+      s/\e[=>78cDEMN]//g;
+      push @l, $_;
+    }
+    pop @l while @l && $l[-1] =~ /^(?:\e\[[0-9;:]*m|\s)*$/;
+    @l = @l[-$n .. -1] if $mode eq "tail" && @l > $n;
+    print @l, "\e[0m";
+  ' "$1" "$2"
+}
+
+preview_dir() {
+  local dir=$1
+  printf '\e[1m%s\e[0m\n' "${dir/#$HOME/\~}"
+  if git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
+    git -C "$dir" -c color.ui=always log --oneline --decorate -n 5 2>/dev/null
+    echo
+  fi
+  if [[ $(uname) == Darwin ]]; then
+    CLICOLOR_FORCE=1 ls -lAhG "$dir"
+  else
+    ls -lAh --color=always "$dir"
+  fi
+}
+
+cmd_preview() { # ID SESSION BLOCK SCREEN
+  local id=$1 sid=$2 bid=$3 scr=$4 lines=${FZF_PREVIEW_LINES:-50}
+  if [[ -z $bid ]]; then
+    case $id in
+      dir:*) preview_dir "${id#dir:}" ;;
+      *) echo "(nothing to preview)" ;;
+    esac
+    return 0
+  fi
+  if [[ $scr == alternate ]]; then
+    # A full-screen program: the capture is just its screen. Show it from the
+    # top, like the program draws it.
+    rex capture -s "$sid" -b "$bid" --format=vt 2>&1 | render_vt head "$lines"
+  else
+    # A shell: show the latest output, where the prompt is.
+    rex capture -s "$sid" -b "$bid" --format=vt 2>&1 | tail -n $((lines + 200)) | render_vt tail "$lines"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Actions
+# ---------------------------------------------------------------------------
+
+client_do() {
+  if [[ -n ${REX_SX_CLIENT:-} ]]; then
+    rex -C "$REX_SX_CLIENT" do "$@" >/dev/null
+  else
+    rex do "$@" >/dev/null
+  fi
+}
+
+mru_push() {
+  [[ -n ${1:-} ]] || return 0
+  mkdir -p "$STATE_DIR"
+  { printf '%s\n' "$1"; grep -vxF -- "$1" "$MRU_FILE" 2>/dev/null || true; } | head -n 100 >"$MRU_FILE.tmp" &&
+    mv "$MRU_FILE.tmp" "$MRU_FILE"
+}
+
+pause_msg() { printf '%s\n' "$*"; sleep 1.2; }
+
+switch_session() { # SESSION
+  mru_push "$1"
+  client_do session.select session_id="$1"
+}
+
+focus_window() { # SESSION WINDOW
+  rex focus -s "$1" "$2" >/dev/null 2>&1
+  client_do session.select session_id="$1" window_id="$2"
+  [[ $1 == "${REX_SX_SESSION:-}" ]] || mru_push "$1"
+}
+
+open_project() { # DIR
+  local r sid
+  if [[ -n ${REX_SX_CLIENT:-} ]]; then
+    r=$(rex -C "$REX_SX_CLIENT" do sessionizer dir="$1" --json)
+  else
+    r=$(rex do sessionizer dir="$1" --json)
+  fi
+  sid=$(jq -r '.session_id // empty' <<<"$r" 2>/dev/null)
+  mru_push "$sid"
+}
+
+origin_cwd() {
+  [[ -n ${REX_SX_BLOCK:-} ]] || return 0
+  rex block call -s "$REX_SX_SESSION" -b "$REX_SX_BLOCK" process 2>/dev/null | jq -r '.foreground.cwd // empty'
+}
+
+create_item() { # MODE QUERY
+  local mode=$1 name=$2 r
+  [[ -n $name ]] || return 0
+  case $mode in
+    sessions)
+      r=$(rex new "$name" -c "$HOME" --json) || return 0
+      switch_session "$(jq -r '.session_id' <<<"$r")"
+      ;;
+    windows)
+      r=$(rex window new -s "$REX_SX_SESSION" "$name" -c "$(origin_cwd)" --json) || return 0
+      focus_window "$REX_SX_SESSION" "$(jq -r '.window_id' <<<"$r")"
+      ;;
+    projects)
+      local dir=${name/#\~/$HOME}
+      [[ -d $dir ]] && open_project "$(cd -- "$dir" && pwd)"
+      ;;
+  esac
+}
+
+open_item() { # LINE
+  local id sid _
+  IFS=$'\t' read -r id sid _ <<<"$1"
+  case $id in
+    session:*) switch_session "$id" ;;
+    window:*) focus_window "$sid" "$id" ;;
+    dir:*) open_project "${id#dir:}" ;;
+  esac
+}
+
+cmd_rename() { # ID SESSION NAME
+  local id=$1 sid=$2 old=$3 new kind
+  case $id in
+    session:*) kind=session ;;
+    window:*) kind=window ;;
+    *) return 0 ;;
+  esac
+  printf '\e[2J\e[H'
+  if ((BASH_VERSINFO[0] >= 4)); then
+    read -e -r -i "$old" -p "Rename $kind: " new </dev/tty || return 0
+  else
+    read -e -r -p "Rename $kind '$old': " new </dev/tty || return 0
+  fi
+  [[ -n $new && $new != "$old" ]] || return 0
+  case $kind in
+    session) rex session rename "$id" "$new" >/dev/null ;;
+    window) rex window rename -s "$sid" "$id" "$new" >/dev/null ;;
+  esac
+}
+
+cmd_kill() { # ID SESSION NAME
+  local id=$1 sid=$2 name=$3 kind ans
+  case $id in
+    session:*) kind=session ;;
+    window:*) kind=window ;;
+    dir:*)
+      # A project with an open session: kill that session.
+      [[ -n $sid ]] || return 0
+      kind=session id=$sid
+      ;;
+    *) return 0 ;;
+  esac
+  printf '\e[2J\e[H'
+  if [[ $id == "${REX_SX_SESSION:-}" || $id == "${REX_SX_WINDOW:-}" ]]; then
+    pause_msg "Can't kill the $kind this picker is open in."
+    return 0
+  fi
+  read -r -n 1 -p "Kill $kind '$name'? [y/N] " ans </dev/tty || return 0
+  [[ $ans == [yY] ]] || return 0
+  case $kind in
+    session) rex kill "$id" >/dev/null ;;
+    window) rex window close -s "$sid" "$id" >/dev/null ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# The picker
+# ---------------------------------------------------------------------------
+
+cmd_pick() {
+  local mode=sessions label=
+  while (($#)); do
+    case $1 in
+      sessions | windows | projects) mode=$1 ;;
+      --session) REX_SX_SESSION=$2; shift ;;
+      --window) REX_SX_WINDOW=$2; shift ;;
+      --block) REX_SX_BLOCK=$2; shift ;;
+      --client) REX_SX_CLIENT=$2; shift ;;
+      --label) label=$2; shift ;;
+      -h | --help) sed -n '2,/^$/s/^# \{0,1\}//p' "$SELF"; return 0 ;;
+      *) echo "rex-sessionizer: unknown argument: $1" >&2; return 2 ;;
+    esac
+    shift
+  done
+
+  if [[ -z ${REX_SX_SESSION:-} ]]; then
+    local who
+    who=$(rex whoami --json) || return 1
+    REX_SX_SESSION=$(jq -r '.session_id // empty' <<<"$who")
+    REX_SX_WINDOW=$(jq -r '.window_id // empty' <<<"$who")
+    REX_SX_BLOCK=$(jq -r '.block_id // empty' <<<"$who")
+  fi
+  if [[ -z $label ]]; then
+    label=$(rex session inspect "$REX_SX_SESSION" --json 2>/dev/null | jq -r '.label // empty')
+  fi
+
+  REX_SX_MODEFILE=$(mktemp "${TMPDIR:-/tmp}/rex-sessionizer.XXXXXX") || return 1
+  trap 'rm -f "$REX_SX_MODEFILE"' EXIT
+  export REX_SX_SESSION REX_SX_WINDOW REX_SX_BLOCK REX_SX_CLIENT="${REX_SX_CLIENT:-}" REX_SX_MODEFILE
+
+  # Leaving this session makes it the most recent one, so it comes first
+  # next time: ctrl+a g, enter goes back and forth between two sessions.
+  mru_push "$REX_SX_SESSION"
+
+  local self prompt_s prompt_w prompt_p
+  self=$(printf '%q' "$SELF")
+  prompt_s='session > ' prompt_w='window > ' prompt_p='project > '
+  local prompt
+  case $mode in
+    sessions) prompt=$prompt_s ;;
+    windows) prompt=$prompt_w ;;
+    projects) prompt=$prompt_p ;;
+  esac
+
+  local header=$'enter switch · ^o new · ^r rename · ^x kill\n^s sessions · ^w windows · ^f projects · ? preview'
+  local out
+  out=$(
+    fzf \
+      --ansi --layout=reverse --no-multi --cycle --tiebreak=index \
+      --delimiter=$'\t' --with-nth=6.. \
+      --border=rounded --border-label=" ${label:-rex} " --border-label-pos=3 \
+      --prompt="$prompt" --info=inline-right \
+      --header="$header" --color='header:dim:italic' \
+      --preview="$self preview {1} {2} {3} {4}" \
+      --preview-window="$PREVIEW_WINDOW" \
+      --bind="start:reload($self list $mode)" \
+      --bind="focus:transform-preview-label(printf ' %s ' {5})" \
+      --bind="result:transform-preview-label(printf ' %s ' {5})" \
+      --bind='enter:accept-or-print-query' \
+      --bind='ctrl-o:print-query' \
+      --bind="ctrl-s:change-prompt($prompt_s)+reload($self list sessions)+first" \
+      --bind="ctrl-w:change-prompt($prompt_w)+reload($self list windows)+first" \
+      --bind="ctrl-f:change-prompt($prompt_p)+reload($self list projects)+first" \
+      --bind="ctrl-r:execute($self rename {1} {2} {5})+reload($self list)" \
+      --bind="ctrl-x:execute($self kill {1} {2} {5})+reload($self list)" \
+      --bind="alt-bspace:execute($self kill {1} {2} {5})+reload($self list)" \
+      --bind='ctrl-u:preview-half-page-up,ctrl-d:preview-half-page-down' \
+      --bind='?:toggle-preview'
+  )
+
+  [[ -n $out ]] || return 0
+  if [[ $out == *$'\t'* ]]; then
+    open_item "$out"
+  else
+    create_item "$(cat "$REX_SX_MODEFILE" 2>/dev/null)" "$out"
+  fi
+}
+
+case ${1:-} in
+  list) shift; cmd_list "$@" ;;
+  preview) shift; cmd_preview "$@" ;;
+  rename) shift; cmd_rename "$@" ;;
+  kill) shift; cmd_kill "$@" ;;
+  *)
+    cmd_pick "$@"
+    # Rex keeps a pane that fails quickly open, so always succeed: the layer
+    # should close however the picker ends.
+    exit 0
+    ;;
+esac

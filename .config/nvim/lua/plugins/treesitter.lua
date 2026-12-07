@@ -9,7 +9,7 @@ return {
       install_dir = vim.fn.stdpath('data') .. '/site',
     }
 
-    ts.install { 'c', 'cpp', 'lua', 'go', 'gomod', 'gosum', 'gowork', 'java', 'json', 'javascript', 'make', 'proto', 'python', 'rust', 'ruby', 'sql', 'toml', 'yaml', 'gdscript' }
+    ts.install { 'c', 'cpp', 'lua', 'go', 'gomod', 'gosum', 'gowork', 'java', 'json', 'javascript', 'make', 'proto', 'python', 'rust', 'ruby', 'sql', 'toml', 'yaml', 'gdscript', 'hcl' }
 
     vim.api.nvim_create_autocmd('FileType', {
       callback = function()
