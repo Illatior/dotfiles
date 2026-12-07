@@ -253,7 +253,10 @@ rex.action{
 -- projects; ctrl-r renames, ctrl-x kills, ctrl-o creates from the query.
 ---------------------------------------------------------------------------
 
-local SESSIONX = HOME .. "/.local/scripts/rex-sessionizer"
+-- The Mac app runs this action on its own Rex server, even for a session on
+-- a remote host, so HOME here can be /Users/qwe while the layer runs on the
+-- Linux box. Let the shell on the session's host expand $HOME instead.
+local SESSIONX = { "/bin/sh", "-c", 'exec "$HOME/.local/scripts/rex-sessionizer" "$@"', "rex-sessionizer" }
 local SESSIONX_LABEL = "rex-sessionizer"
 
 rex.action{
@@ -282,13 +285,15 @@ rex.action{
       end
     end
 
-    local cmd = {
-      SESSIONX, args.mode or "sessions",
+    local cmd = {}
+    for _, a in ipairs(SESSIONX) do table.insert(cmd, a) end
+    for _, a in ipairs{
+      args.mode or "sessions",
       "--session", ctx.session_id,
       "--window", win.window_id,
       "--block", ctx.block_id or win.focused_block_id or "",
       "--label", view.label or "",
-    }
+    } do table.insert(cmd, a) end
     if ctx.client_id ~= nil then
       table.insert(cmd, "--client")
       table.insert(cmd, ctx.client_id)

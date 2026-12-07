@@ -32,7 +32,8 @@ hl.on('hyprland.start', function()
   hl.exec_cmd("librewolf")
   hl.exec_cmd("discord")
   -- hl.exec_cmd("spotify")
-  hl.exec_cmd("gtk-launch youtube-music-desktop")
+  -- hl.exec_cmd("gtk-launch youtube-music-desktop")
+  hl.exec_cmd("youtube-music-desktop-app")
 end)
 
 hl.on('hyprland.start', function() -- remove after hyprland fixes stuck cursor on launch
@@ -328,6 +329,11 @@ hl.window_rule({
 hl.window_rule({
   name = "ws-music",
   match = { class = '^qtws$', title = "^Youtube Music$" },
+  workspace = 'special:music',
+})
+hl.window_rule({
+  name = "ws-music2",
+  match = { class = '^youtube-music-desktop-app$' },
   workspace = 'special:music',
 })
 

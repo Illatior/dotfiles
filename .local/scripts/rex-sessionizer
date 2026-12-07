@@ -454,6 +454,13 @@ cmd_pick() {
     shift
   done
 
+  # When the Mac app runs the sessionx action on its own Rex server, --client
+  # is the app's ID on that server, which this one doesn't know. Drop it, and
+  # rex sends client actions to the only app connected here.
+  if [[ -n ${REX_SX_CLIENT:-} ]] && ! rex client inspect "$REX_SX_CLIENT" >/dev/null 2>&1; then
+    REX_SX_CLIENT=
+  fi
+
   if [[ -z ${REX_SX_SESSION:-} ]]; then
     local who
     who=$(rex whoami --json) || return 1
